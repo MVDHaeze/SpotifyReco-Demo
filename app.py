@@ -1,87 +1,39 @@
-from pathlib import Path
-
-import polars as pl
 import streamlit as st
 from rapidfuzz import fuzz, process, utils
 from streamlit_searchbox import st_searchbox
+from constants import DB_PATH, DATA_DIR
+import duckdb
+from get_reco import get_recommender
+from timer import timer
+
+import db_main as db
 
 st.set_page_config(page_title="Search & Recommend", layout="centered")
+ 
+labels, rowids = db.get_search_index()
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_PATH = BASE_DIR.parent / "data" / "final" / "tracks_unique.parquet"
-SEARCH_COLS = ["track_name", "artist_name", "album_name"]
-SEP = " - "
-MIN_CHARS = 2  # don't search on 0-1 characters
-MIN_SCORE = 60  # drop weak matches early (big speedup, also better results)
-DEBOUNCE_MS = 250  # wait for a typing pause before running the search
-
-
-def make_label(item: dict) -> str:
-    """Display/search text for one track, e.g. 'Track - Artist - Album'."""
-    return SEP.join(str(item[c]) for c in SEARCH_COLS if item.get(c))
-
-
-# ---------------------------------------------------------------------------
-# Data
-# ---------------------------------------------------------------------------
-@st.cache_resource  # cache_resource: no copy of the big list on every rerun
-def get_search_index() -> list[str]:
-    """One searchable string per row, in parquet row order."""
-    label = pl.concat_str(SEARCH_COLS, separator=SEP, ignore_nulls=True).alias("label")
-    return pl.scan_parquet(DATA_PATH).select(label).collect()["label"].to_list()
-
-
-@st.cache_data
-def get_track(row_idx: int) -> dict:
-    """Fetch ALL columns of one row (lazy scan + slice, so only that row is read)."""
-    return pl.scan_parquet(DATA_PATH).slice(row_idx, 1).collect().row(0, named=True)
-
-
-labels = get_search_index()
-
-
-# ---------------------------------------------------------------------------
-# Called on every keystroke by the search box
-# ---------------------------------------------------------------------------
-@st.cache_data(
-    max_entries=512, show_spinner=False
-)  # repeated/backspaced queries are instant
-def _top_matches(query: str) -> list[tuple[str, int]]:
+@timer
+@st.cache_data(max_entries=512, show_spinner=True)  # repeated queries are instant
+def _get_top_matches(query: str) -> list[tuple[str, int]]:
+    MIN_SCORE = 70 
     matches = process.extract(
         query,
         labels,
-        scorer=fuzz.partial_ratio,  # ~5x faster than WRatio, good for partial typing
+        scorer=fuzz.partial_ratio,        # fast and good for partial typing
         processor=utils.default_process,  # case/punctuation-insensitive
         score_cutoff=MIN_SCORE,
         limit=10,
     )  # -> list of (text, score, index)
-    return [(text, idx) for text, _score, idx in matches]
+    return [(text, rowids[idx]) for text, _score, idx in matches]
 
-
-def search_fn(searchterm: str) -> list[tuple[str, int]]:
-    """Top 10 closest matches as (label shown, row position returned)."""
+@timer
+def search_terms(searchterm: str) -> list[tuple[str, int]]:
+    """Top 10 closest matches as (label shown, rowid returned)."""
     query = searchterm.strip()
+    MIN_CHARS = 3     
     if len(query) < MIN_CHARS:
         return []
-    return _top_matches(query)
-
-
-# ---------------------------------------------------------------------------
-# Your recommendation function: replace the body with your real logic
-# ---------------------------------------------------------------------------
-@st.cache_data
-def get_reco(item: dict) -> list[str]:
-    """Receives the selected track (all columns) as a dict, returns a list of strings."""
-    own = make_label(item)
-    # Dummy logic: the 6 most similar entries
-    matches = process.extract(
-        own,
-        labels,
-        scorer=fuzz.WRatio,
-        processor=utils.default_process,
-        limit=7,
-    )
-    return [text for text, _score, _idx in matches if text != own][:6]
+    return _get_top_matches(query)
 
 
 # ---------------------------------------------------------------------------
@@ -89,29 +41,34 @@ def get_reco(item: dict) -> list[str]:
 # ---------------------------------------------------------------------------
 st.title("Search & Recommend")
 
-selected_idx = st_searchbox(
-    search_fn,
+selected_rowid = st_searchbox(
+    search_terms,
     placeholder="Search by track, artist or album...",
     label="Search",
     key="searchbox",
-    clear_on_submit=False,
-    debounce=DEBOUNCE_MS,
+    clear_on_submit=True,
 )
 
-if selected_idx is not None:
-    selected_item = get_track(selected_idx)
+if selected_rowid is not None:
+    selected_item = db.get_track(selected_rowid)
 
     st.divider()
-    st.subheader(f"Recommendations for: {make_label(selected_item)}")
+    st.subheader(f"Recommendations for: {db.make_label(selected_item)}")
 
-    recos = get_reco(selected_item)
+    rec = get_recommender()
 
-    # Key includes the row position, so the multiselect resets on a new selection
-    chosen = st.multiselect(
-        "Pick the ones you want",
-        options=recos,
-        key=f"reco_{selected_idx}",
-    )
-
-    if chosen:
-        st.success(f"You selected {len(chosen)}: {', '.join(chosen)}")
+    query = st.text_input("Search a track")
+    if query:
+        results = rec.find_track(query, n=20)
+        if results.is_empty():
+            st.info("No track found (or it's in too few playlists).")
+        else:
+            rows = results.to_dicts()
+            chosen = st.selectbox(
+                "Pick a track", rows,
+                format_func=lambda r: f"{r['track_name']} · {r['artist_name']} ({r['n_playlists']} playlists)",
+            )
+            k = st.slider("Number of recommendations", 5, 30, 10)
+            recs = rec.similar_tracks(chosen["track_uri"], k=k)
+            st.dataframe(recs.drop("track_uri"), hide_index=True)
+            # get_img(recs)  # if it works with this DataFrame
