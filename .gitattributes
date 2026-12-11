@@ -1,3 +1,4 @@
+data/*.parquet filter=lfs diff=lfs merge=lfs -text
 .cache/*.npz filter=lfs diff=lfs merge=lfs -text
 .cache/*.parquet filter=lfs diff=lfs merge=lfs -text
 *.duckdb filter=lfs diff=lfs merge=lfs -text
