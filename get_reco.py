@@ -1,96 +1,134 @@
-# recommender.py
-from dataclasses import dataclass
-
-from timer import timer
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 import numpy as np
 import polars as pl
+import requests
 import streamlit as st
 from scipy import sparse
 from sklearn.preprocessing import normalize
-from pyarrow import fetch
-
-from db_main import _connection, TRACKS_TABLE   # your existing helpers
-
-MIN_PLAYLISTS_PER_TRACK = 30
+from db_main import _connection
+from index_build import (
+    build_and_save,
+    index_is_fresh,
+    load_index,
+)
 
 
 @dataclass
 class Recommender:
-    XT: sparse.csr_matrix        # track x playlist (binary)
-    XTn: sparse.csr_matrix       # row-normalised (for cosine)
-    meta: pl.DataFrame           # t_idx, track_uri, track_name, artist_name, n_playlists
-    t_index: dict                # track_uri -> t_idx
-    @timer
-    def find_track(self, text, n=10):
-        return (self.meta
-                .filter(pl.col("track_name").str.to_lowercase()
-                        .str.contains(text.lower(), literal=True))
-                .sort("n_playlists", descending=True)
-                .select("track_uri", "track_name", "artist_name", "n_playlists")
-                .head(n))
-    @timer
-    def similar_tracks(self, track_uri, k=10):
-        if track_uri not in self.t_index:
-            raise KeyError(f"{track_uri} not in index (fewer than "
-                           f"{MIN_PLAYLISTS_PER_TRACK} playlists?)")
-        i = self.t_index[track_uri]
-        sims = (self.XTn @ self.XTn[i].T).toarray().ravel()
-        sims[i] = -1
-        k = min(k, len(sims) - 1)
-        top = np.argpartition(-sims, k)[:k]
-        top = top[np.argsort(-sims[top])]
-        shared = (self.XT[top] @ self.XT[i].T).toarray().ravel().astype(int)
+    XT: sparse.csr_matrix
+    meta: pl.DataFrame
+    XTn: sparse.csr_matrix = field(init=False)
+    PT: sparse.csr_matrix = field(init=False)
+    freq: np.ndarray = field(init=False)
+    pop_order: np.ndarray = field(init=False)
+    t_index: dict = field(init=False)
+    search_df: pl.DataFrame = field(init=False)
 
-        m = self.meta[top]
+    def __post_init__(self):
+        self.XTn = normalize(self.XT, norm="l2", axis=1, copy=True)
+        self.PT = self.XTn.T.tocsr()
+        self.freq = self.meta["n_playlists"].to_numpy().astype(np.int64)
+        self.pop_order = np.lexsort((np.arange(len(self.freq)), -self.freq))
+        self.t_index = dict(zip(self.meta["track_uri"].to_list(), range(self.meta.height)))
+        self.search_df = self.meta.sort("n_playlists", descending=True)
+
+    @property
+    def n_tracks(self) -> int:
+        return self.XT.shape[0]
+
+
+    def find_track(self, text: str, n: int = 10) -> pl.DataFrame:
+        needle = text.lower().strip()
+        return (self.search_df
+                .filter(pl.col("name_lc").str.contains(needle, literal=True))
+                .select("track_uri", "track_name", "artist_name", "album_name","n_playlists")
+                .head(n))
+
+    def seed_indices(self, seed_uris) -> np.ndarray:
+        """Distinct seeds that exist in the catalogue (unknown URIs are ignored)."""
+        return np.array([self.t_index[u] for u in dict.fromkeys(seed_uris) if u in self.t_index],
+                        dtype=np.int64)
+
+    def _scores(self, seeds: np.ndarray) -> np.ndarray:
+        scores = np.zeros(self.n_tracks, dtype=np.float32)
+        if seeds.size:
+            w = sparse.csr_matrix(
+                (np.full(seeds.size, 1.0 / seeds.size, np.float32),
+                 (np.zeros(seeds.size, np.int64), seeds)),
+                shape=(1, self.n_tracks))
+            profile = w @ self.XTn
+            res = (profile @ self.PT).tocsr()
+            scores[res.indices] = res.data
+            np.clip(scores, 0, 1, out=scores)
+        return scores
+
+    def rank(self, seeds: np.ndarray, k: int = 500):
+        """Ranked catalogue indices and scores; never returns a seed."""
+        seeds = np.unique(seeds)
+        k = min(k, self.n_tracks - seeds.size)
+        if k <= 0:
+            return np.empty(0, np.int64), np.empty(0, np.float32)
+        scores = self._scores(seeds)
+        scores[seeds] = -1
+
+        positive = np.flatnonzero(scores > 0)
+        if positive.size > k:
+            s = scores[positive]
+            thr = np.partition(s, s.size - k)[s.size - k]
+            positive = positive[s >= thr]
+        order = np.lexsort((positive, -self.freq[positive], -scores[positive]))
+        selected = positive[order][:k]
+
+        if selected.size < k:
+            allowed = scores[self.pop_order] == 0
+            selected = np.concatenate((selected, self.pop_order[allowed][:k - selected.size]))
+        return selected, scores[selected]
+
+    def recommend(self, seed_uris, k: int = 500) -> pl.DataFrame:
+        idx, scores = self.rank(self.seed_indices(seed_uris), k)
+        m = self.meta[idx] if idx.size else self.meta.clear()
         return pl.DataFrame({
+            "Rank": np.arange(1, idx.size + 1),
             "track_uri": m["track_uri"],
             "track_name": m["track_name"],
             "artist_name": m["artist_name"],
+            "album_name": m["album_name"],
             "n_playlists": m["n_playlists"],
-            "playlists_communes": shared,
-            "similarite": np.clip(sims[top], 0, 1).round(3),
+            "score": scores.round(4),
         })
 
-def _pl(cur, sql):
-    return pl.read_database(query=sql, connection=cur)
 
-@timer
-@st.cache_resource(show_spinner="Building recommendation index…")
+@st.cache_resource(show_spinner="Loading recommendation index…")
 def get_recommender() -> Recommender:
-    cur = _connection().cursor()
+    con = _connection().cursor()
+    if not index_is_fresh(con):
+        build_and_save(con)
+    XT, meta = load_index()
+    return Recommender(XT, meta)
 
-    # Heavy lifting (unnest, dedupe, filter, ranking) done inside DuckDB
-    links = _pl(cur, f"""
-        WITH links AS (
-            SELECT DISTINCT track_uri, UNNEST(playlist_id) AS playlist_id
-            FROM {TRACKS_TABLE}
-        ),
-        kept AS (
-            SELECT * FROM links
-            QUALIFY count(*) OVER (PARTITION BY track_uri) >= {int(MIN_PLAYLISTS_PER_TRACK)}
-        )
-        SELECT track_uri,
-            (dense_rank() OVER (ORDER BY track_uri) - 1)::INTEGER AS t_idx,
-            (dense_rank() OVER (ORDER BY playlist_id) - 1)::INTEGER AS p_idx
-        FROM kept
-    """)
 
-    n_t = int(links["t_idx"].max()) + 1
-    n_p = int(links["p_idx"].max()) + 1
-    XT = sparse.csr_matrix(
-        (np.ones(links.height, np.float32),
-         (links["t_idx"].to_numpy(), links["p_idx"].to_numpy())),
-        shape=(n_t, n_p),
-    )
-    XTn = normalize(XT)
+@st.cache_data(max_entries=256, show_spinner=False)
+def cached_search(text: str, n: int = 20) -> pl.DataFrame:
+    return get_recommender().find_track(text, n)
 
-    names = _pl(cur, f"SELECT track_uri, track_name, artist_name FROM {TRACKS_TABLE}") \
-                .unique("track_uri")
-    meta = (links.select("track_uri", "t_idx").unique().sort("t_idx")
-                 .join(names, on="track_uri", how="left")
-                 .sort("t_idx")
-                 .with_columns(pl.Series("n_playlists",
-                                         np.asarray(XT.sum(axis=1)).ravel().astype(int))))
 
-    t_index = dict(zip(meta["track_uri"].to_list(), range(n_t)))
-    return Recommender(XT, XTn, meta, t_index)
+@st.cache_data(max_entries=512, show_spinner=False)
+def cached_recs(seed_uris: tuple, k: int = 500) -> pl.DataFrame:
+    return get_recommender().recommend(seed_uris, k)
+
+
+@st.cache_data(ttl=24 * 3600, max_entries=2000, show_spinner=False)
+def fetch_image(url: str) -> bytes | None:
+    try:
+        r = requests.get(url, timeout=5)
+        r.raise_for_status()
+        return r.content
+    except requests.RequestException:
+        return None
+
+
+def fetch_images(urls: list[str]) -> list[bytes | None]:
+    """Download several images concurrently (each one is also cached)."""
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        return list(ex.map(fetch_image, urls))

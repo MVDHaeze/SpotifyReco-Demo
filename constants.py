@@ -11,9 +11,10 @@ SEARCH_COLS = ["track_name", "artist_name", "album_name"]
 SEP = " - "
 
 PLAYLIST_NAME_COL = "stripped_name" 
-FEATURE_MAP = {
-    "danceability": "avg_danceability",
-    "energy": "avg_energy",
-    "valence": "avg_valence",
-}
 N_RECO = 10
+MIN_PLAYLISTS_PER_TRACK = 1
+
+CACHE_DIR = Path(__file__).resolve().parent / ".cache"
+XT_FILE = CACHE_DIR / "XT.npz"
+META_FILE = CACHE_DIR / "meta.parquet"
+INFO_FILE = CACHE_DIR / "info.json"
