@@ -12,7 +12,7 @@ SEP = " - "
 
 PLAYLIST_NAME_COL = "stripped_name" 
 N_RECO = 10
-MIN_PLAYLISTS_PER_TRACK = 1
+MIN_PLAYLISTS_PER_TRACK = 10
 
 CACHE_DIR = Path(__file__).resolve().parent / ".cache"
 XT_FILE = CACHE_DIR / "XT.npz"
