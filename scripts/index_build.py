@@ -5,7 +5,7 @@ import numpy as np
 import polars as pl
 from scipy import sparse
 from sklearn.preprocessing import normalize
-from constants import MIN_PLAYLISTS_PER_TRACK, TRACKS_TABLE
+from scripts.constants import MIN_PLAYLISTS_PER_TRACK, TRACKS_TABLE
 from scripts.index_store import load_index, publish_index, stored_fingerprint
 
 
