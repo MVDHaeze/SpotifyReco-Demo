@@ -1,5 +1,6 @@
 import streamlit as st
-
+import spotipy
+from spotipy.oauth2 import SpotifyOAuth
 from constants import DEFAULT_RECS, MAX_RECS, MIN_QUERY_LEN, SEARCH_RESULTS
 from recommender import cached_recs, cached_search, get_recommender
 
@@ -22,13 +23,26 @@ def run():
 
 q = st.text_input("Search and add tracks", help=f"min. {MIN_QUERY_LEN} characters")
 
+if "playlist" not in st.session_state:
+    st.session_state.playlist = []
+
 if "added_uris" not in st.session_state:
     st.session_state.added_uris = set()
 
 
-def add_and_mark(uri, label):
-    add(uri, label)  # your existing callback
-    st.session_state.added_uris.add(uri)
+def remove(uri):
+    st.session_state.playlist = [
+        t for t in st.session_state.playlist if t["uri"] != uri
+    ]
+
+
+def toggle(uri, label):
+    if uri in st.session_state.added_uris:
+        remove(uri)
+        st.session_state.added_uris.discard(uri)
+    else:
+        add(uri, label)
+        st.session_state.added_uris.add(uri)
 
 
 if len(q.strip()) >= MIN_QUERY_LEN:
@@ -38,11 +52,11 @@ if len(q.strip()) >= MIN_QUERY_LEN:
         added = uri in st.session_state.added_uris
 
         st.button(
-            f"{'✅' if added else '➕'} {label}",
+            f"{'✅' if added else '⬜'} {label}",
             key=f"add_{uri}",
-            on_click=add_and_mark,
+            on_click=toggle,
             args=(uri, label),
-            disabled=added,  # optional: prevents double-adding
+            type="secondary",
         )
 
 if seeds:
@@ -70,3 +84,6 @@ if run_seeds is not None and seeds:
             f"· {top['album_name']} (score {top['score']:.2f})"
         )
     st.dataframe(recs.head(k).drop("track_uri"), hide_index=True)
+
+if run_seeds:
+    st.button("Export to Spotify", type="primary", on_click=run)

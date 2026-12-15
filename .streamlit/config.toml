@@ -1,0 +1,105 @@
+# =========================================================
+# Spotify-style theme for Streamlit
+# =========================================================
+
+[theme]
+base = "dark"
+
+# --- Core palette ---
+primaryColor = "#1DB954"               # Spotify green
+backgroundColor = "#121212"            # main app background
+secondaryBackgroundColor = "#181818"   # cards, inputs, expanders
+textColor = "#FFFFFF"
+
+# --- Links & code ---
+linkColor = "#1ED760"                  # brighter green for hover-ish feel
+linkUnderline = false
+codeTextColor = "#1ED760"
+codeBackgroundColor = "#282828"
+
+# --- Typography ---
+font = "sans-serif"
+headingFont = "sans-serif"
+codeFont = "monospace"
+baseFontSize = 16
+baseFontWeight = 400
+headingFontWeights = [800, 700, 700, 600, 600, 600]  # h1..h6, bold like Spotify headers
+
+# --- Shape & borders ---
+baseRadius = "large"                   # rounded cards and inputs
+buttonRadius = "full"                  # pill buttons
+borderColor = "#282828"
+showWidgetBorder = false
+showSidebarBorder = false
+
+# --- Dataframes ---
+dataframeBorderColor = "#282828"
+dataframeHeaderBackgroundColor = "#181818"
+
+# --- Status / accent colors (used by st.badge, :red[text], alerts, etc.) ---
+redColor = "#F15E6C"
+orangeColor = "#FFA42B"
+yellowColor = "#FFD166"
+greenColor = "#1DB954"
+blueColor = "#2D46B9"
+violetColor = "#AF2896"
+grayColor = "#B3B3B3"
+
+# --- Chart colors ---
+chartCategoricalColors = [
+  "#1DB954", "#1ED760", "#509BF5", "#AF2896",
+  "#F59B23", "#E8115B", "#2D46B9", "#BA5D07",
+]
+chartSequentialColors = [
+  "#0E3B1E", "#146B30", "#1DB954", "#1ED760", "#6EF0A0",
+]
+
+# --- Optional: custom font (Spotify's Circular is proprietary; Figtree is a close match) ---
+# [[theme.fontFaces]]
+# family = "Figtree"
+# url = "https://github.com/erikdkennedy/figtree/raw/master/fonts/ttf/Figtree-Regular.ttf"
+# weight = 400
+#
+# [[theme.fontFaces]]
+# family = "Figtree"
+# url = "https://github.com/erikdkennedy/figtree/raw/master/fonts/ttf/Figtree-Bold.ttf"
+# weight = 700
+#
+# (then set font = "Figtree" and headingFont = "Figtree" above)
+
+
+# =========================================================
+# Sidebar: slightly darker, like Spotify's "Your Library" pane
+# =========================================================
+[theme.sidebar]
+backgroundColor = "#000000"
+secondaryBackgroundColor = "#121212"
+textColor = "#B3B3B3"
+primaryColor = "#1DB954"
+borderColor = "#282828"
+buttonRadius = "full"
+
+
+# =========================================================
+# App behavior
+# =========================================================
+[client]
+toolbarMode = "minimal"                # hide the dev toolbar clutter
+showErrorDetails = "type"              # show error type, hide stack traces
+showSidebarNavigation = true
+
+[server]
+runOnSave = true
+headless = true
+enableXsrfProtection = true
+maxUploadSize = 50
+
+[browser]
+gatherUsageStats = false
+
+[runner]
+fastReruns = true
+magicEnabled = false                   # disable "magic" bare-expression rendering
+
+[logger]
+level = "info"
