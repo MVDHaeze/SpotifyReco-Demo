@@ -5,6 +5,7 @@ import numpy as np
 import polars as pl
 from scipy import sparse
 from constants import *
+import streamlit as st
 
 def _pl(con, sql: str) -> pl.DataFrame:
     rel = con.execute(sql)
@@ -85,7 +86,3 @@ def save_index(XT, meta, fingerprint: dict):
 def build_and_save(con):
     XT, meta = build_index(con)
     save_index(XT, meta, _fingerprint(con))
-
-
-def load_index():
-    return sparse.load_npz(XT_FILE).tocsr(), pl.read_parquet(META_FILE)

@@ -9,10 +9,9 @@ from sklearn.preprocessing import normalize
 from db_main import _connection
 from index_build import (
     build_and_save,
-    index_is_fresh,
-    load_index,
+    index_is_fresh
 )
-
+from db_main import load_index
 
 @dataclass
 class Recommender:
@@ -102,8 +101,8 @@ class Recommender:
 @st.cache_resource(show_spinner="Loading recommendation index…")
 def get_recommender() -> Recommender:
     con = _connection().cursor()
-    if not index_is_fresh(con):
-        build_and_save(con)
+    # if not index_is_fresh(con):
+    #     build_and_save(con)
     XT, meta = load_index()
     return Recommender(XT, meta)
 
