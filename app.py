@@ -21,14 +21,28 @@ def run():
 
 
 q = st.text_input("Search and add tracks", help=f"min. {MIN_QUERY_LEN} characters")
+
+if "added_uris" not in st.session_state:
+    st.session_state.added_uris = set()
+
+
+def add_and_mark(uri, label):
+    add(uri, label)  # your existing callback
+    st.session_state.added_uris.add(uri)
+
+
 if len(q.strip()) >= MIN_QUERY_LEN:
     for r in cached_search(q.strip(), SEARCH_RESULTS).to_dicts():
+        uri = r["track_uri"]
         label = f"{r['track_name']} · {r['artist_name']} · {r['album_name']}"
+        added = uri in st.session_state.added_uris
+
         st.button(
-            f"➕ {label}",
-            key=f"add_{r['track_uri']}",
-            on_click=add,
-            args=(r["track_uri"], label),
+            f"{'✅' if added else '➕'} {label}",
+            key=f"add_{uri}",
+            on_click=add_and_mark,
+            args=(uri, label),
+            disabled=added,  # optional: prevents double-adding
         )
 
 if seeds:
