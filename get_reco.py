@@ -7,12 +7,12 @@ import streamlit as st
 from scipy import sparse
 from sklearn.preprocessing import normalize
 from db_main import _connection
-from index_build import (
-    build_and_save,
-    index_is_fresh
-)
+from index_build import build_and_save, index_is_fresh
 from db_main import load_index
+from scripts.timer import timer
 
+
+@timer
 @dataclass
 class Recommender:
     XT: sparse.csr_matrix
@@ -29,33 +29,42 @@ class Recommender:
         self.PT = self.XTn.T.tocsr()
         self.freq = self.meta["n_playlists"].to_numpy().astype(np.int64)
         self.pop_order = np.lexsort((np.arange(len(self.freq)), -self.freq))
-        self.t_index = dict(zip(self.meta["track_uri"].to_list(), range(self.meta.height)))
+        self.t_index = dict(
+            zip(self.meta["track_uri"].to_list(), range(self.meta.height))
+        )
         self.search_df = self.meta.sort("n_playlists", descending=True)
 
     @property
     def n_tracks(self) -> int:
         return self.XT.shape[0]
 
-
     def find_track(self, text: str, n: int = 10) -> pl.DataFrame:
         needle = text.lower().strip()
-        return (self.search_df
-                .filter(pl.col("name_lc").str.contains(needle, literal=True))
-                .select("track_uri", "track_name", "artist_name", "album_name","n_playlists")
-                .head(n))
+        return (
+            self.search_df.filter(pl.col("name_lc").str.contains(needle, literal=True))
+            .select(
+                "track_uri", "track_name", "artist_name", "album_name", "n_playlists"
+            )
+            .head(n)
+        )
 
     def seed_indices(self, seed_uris) -> np.ndarray:
         """Distinct seeds that exist in the catalogue (unknown URIs are ignored)."""
-        return np.array([self.t_index[u] for u in dict.fromkeys(seed_uris) if u in self.t_index],
-                        dtype=np.int64)
+        return np.array(
+            [self.t_index[u] for u in dict.fromkeys(seed_uris) if u in self.t_index],
+            dtype=np.int64,
+        )
 
     def _scores(self, seeds: np.ndarray) -> np.ndarray:
         scores = np.zeros(self.n_tracks, dtype=np.float32)
         if seeds.size:
             w = sparse.csr_matrix(
-                (np.full(seeds.size, 1.0 / seeds.size, np.float32),
-                 (np.zeros(seeds.size, np.int64), seeds)),
-                shape=(1, self.n_tracks))
+                (
+                    np.full(seeds.size, 1.0 / seeds.size, np.float32),
+                    (np.zeros(seeds.size, np.int64), seeds),
+                ),
+                shape=(1, self.n_tracks),
+            )
             profile = w @ self.XTn
             res = (profile @ self.PT).tocsr()
             scores[res.indices] = res.data
@@ -81,30 +90,34 @@ class Recommender:
 
         if selected.size < k:
             allowed = scores[self.pop_order] == 0
-            selected = np.concatenate((selected, self.pop_order[allowed][:k - selected.size]))
+            selected = np.concatenate(
+                (selected, self.pop_order[allowed][: k - selected.size])
+            )
         return selected, scores[selected]
 
     def recommend(self, seed_uris, k: int = 500) -> pl.DataFrame:
         idx, scores = self.rank(self.seed_indices(seed_uris), k)
         m = self.meta[idx] if idx.size else self.meta.clear()
-        return pl.DataFrame({
-            "Rank": np.arange(1, idx.size + 1),
-            "track_uri": m["track_uri"],
-            "track_name": m["track_name"],
-            "artist_name": m["artist_name"],
-            "album_name": m["album_name"],
-            "n_playlists": m["n_playlists"],
-            "score": scores.round(4),
-        })
+        return pl.DataFrame(
+            {
+                "Rank": np.arange(1, idx.size + 1),
+                "track_uri": m["track_uri"],
+                "track_name": m["track_name"],
+                "artist_name": m["artist_name"],
+                "album_name": m["album_name"],
+                "n_playlists": m["n_playlists"],
+                "score": scores.round(4),
+            }
+        )
 
 
+@timer
 @st.cache_resource(show_spinner="Loading recommendation index…")
 def get_recommender() -> Recommender:
     con = _connection().cursor()
-    # if not index_is_fresh(con):
-    #     build_and_save(con)
     XT, meta = load_index()
-    return Recommender(XT, meta)
+    recos = Recommender(XT, meta)
+    return recos
 
 
 @st.cache_data(max_entries=256, show_spinner=False)
