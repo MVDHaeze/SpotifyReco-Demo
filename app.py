@@ -1,12 +1,22 @@
 import streamlit as st
-import spotipy
-from spotipy.oauth2 import SpotifyOAuth
 from constants import DEFAULT_RECS, MAX_RECS, MIN_QUERY_LEN, SEARCH_RESULTS
 from recommender import cached_recs, cached_search, get_recommender
+from spotify_export import (
+    export_playlist,
+    handle_callback,
+    is_authorized,
+    is_configured,
+    login_url,
+)
+
+handle_callback()  # finishes the Spotify login (and restores the selection) after the redirect
 
 rec = get_recommender()  # cached singleton: meta only at boot, index in background
 seeds = st.session_state.setdefault("seeds", {})
 st.session_state.setdefault("run_seeds", None)  # seed set used for the last click
+
+if msg := st.session_state.pop("spotify_error", None):
+    st.error(msg)
 
 
 def add(uri, label):
@@ -15,6 +25,7 @@ def add(uri, label):
 
 def remove(uri):
     seeds.pop(uri, None)
+    st.session_state.added_uris.discard(uri)  # keep the ✅/⬜ toggle in sync
 
 
 def run():
@@ -23,23 +34,13 @@ def run():
 
 q = st.text_input("Search and add tracks", help=f"min. {MIN_QUERY_LEN} characters")
 
-if "playlist" not in st.session_state:
-    st.session_state.playlist = []
-
 if "added_uris" not in st.session_state:
     st.session_state.added_uris = set()
-
-
-def remove(uri):
-    st.session_state.playlist = [
-        t for t in st.session_state.playlist if t["uri"] != uri
-    ]
 
 
 def toggle(uri, label):
     if uri in st.session_state.added_uris:
         remove(uri)
-        st.session_state.added_uris.discard(uri)
     else:
         add(uri, label)
         st.session_state.added_uris.add(uri)
@@ -85,5 +86,31 @@ if run_seeds is not None and seeds:
         )
     st.dataframe(recs.head(k).drop("track_uri"), hide_index=True)
 
-if run_seeds:
-    st.button("Export to Spotify", type="primary", on_click=run)
+    # ---- Spotify export (inside the results block: needs recs and k) ----
+    st.divider()
+    name = st.text_input("Playlist name", value="My recommendations")
+    uris = recs.head(k)["track_uri"].to_list()
+
+    if not is_configured():
+        st.info("Spotify export is not configured (missing SPOTIFY_* secrets).")
+    elif not is_authorized():
+        st.link_button(
+            "Log in with Spotify to export",
+            login_url(
+                {
+                    "seeds": dict(seeds),
+                    "added_uris": set(st.session_state.added_uris),
+                    "run_seeds": run_seeds,
+                }
+            ),
+            type="primary",
+        )
+        st.caption("Opens Spotify; you come back here with your selection restored.")
+    elif st.button("Export to Spotify", type="primary", disabled=not uris):
+        with st.spinner("Creating playlist..."):
+            try:
+                url = export_playlist(name, uris)
+                st.success(f"Exported {len(uris)} tracks.")
+                st.link_button("Open in Spotify", url)
+            except Exception as e:
+                st.error(f"Export failed: {e}")
