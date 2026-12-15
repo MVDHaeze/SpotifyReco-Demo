@@ -1,50 +1,123 @@
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import cached_property
+from rapidfuzz import fuzz, process
 import numpy as np
 import polars as pl
 import requests
 import streamlit as st
 from scipy import sparse
-from sklearn.preprocessing import normalize
-from db_main import _connection
-from index_build import build_and_save, index_is_fresh
-from db_main import load_index
-from scripts.timer import timer
+import duckdb
+from constants import *
 
 
-@timer
+@st.cache_resource
+def _connection() -> duckdb.DuckDBPyConnection:
+    return duckdb.connect(
+        f"md:spotify_demo?motherduck_token={st.secrets['MOTHERDUCK_TOKEN']}"
+    )
+
+
+def load_index(con) -> tuple[sparse.csr_matrix, sparse.csr_matrix, pl.DataFrame]:
+    """Return (XTn, PT, meta).
+
+    XTn: L2-normalised track x playlist CSR matrix
+    PT : transpose of XTn as CSR (playlist x track)
+    meta: one row per track, in row order of XTn, with a `name_lc` search column
+    """
+    n_t, n_p = con.execute(
+        f"SELECT n_tracks, n_playlists FROM {INFO_TABLE} LIMIT 1"
+    ).fetchall()[0]
+
+    def fetch(name: str) -> np.ndarray:
+        cur = con.cursor()  # one cursor per thread
+        rows = cur.execute(
+            f"SELECT data FROM {BLOB_TABLE} WHERE name = ? ORDER BY chunk", [name]
+        ).fetchall()
+        return np.frombuffer(b"".join(r[0] for r in rows), dtype=np.int32)
+
+    def fetch_meta() -> pl.DataFrame:
+        return (
+            con.cursor()
+            .sql(f"SELECT * EXCLUDE (t_idx) FROM {META_TABLE} ORDER BY t_idx")
+            .pl()
+        )
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        meta_future = ex.submit(fetch_meta)
+        arrays = dict(zip(ARRAYS, ex.map(fetch, ARRAYS)))
+        meta = meta_future.result()
+
+    xt_ptr = arrays["xt_indptr"]
+    nnz = np.diff(xt_ptr)
+    inv = (1.0 / np.sqrt(np.maximum(nnz, 1))).astype(np.float32)
+
+    XTn = sparse.csr_matrix(
+        (np.repeat(inv, nnz), arrays["xt_indices"], xt_ptr), shape=(n_t, n_p)
+    )
+    pt_idx = arrays["pt_indices"]
+    PT = sparse.csr_matrix((inv[pt_idx], pt_idx, arrays["pt_indptr"]), shape=(n_p, n_t))
+
+    meta = meta.with_columns(
+        pl.concat_str(
+            ["track_name", "artist_name", "album_name"],
+            separator=" ",
+            ignore_nulls=True,
+        )
+        .fill_null("")
+        .str.to_lowercase()
+        .alias("name_lc")
+    )
+    return XTn, PT, meta
+
+
 @dataclass
 class Recommender:
-    XT: sparse.csr_matrix
+    XTn: sparse.csr_matrix  # L2-normalised track x playlist
+    PT: sparse.csr_matrix  # XTn transposed (playlist x track)
     meta: pl.DataFrame
-    XTn: sparse.csr_matrix = field(init=False)
-    PT: sparse.csr_matrix = field(init=False)
     freq: np.ndarray = field(init=False)
     pop_order: np.ndarray = field(init=False)
-    t_index: dict = field(init=False)
     search_df: pl.DataFrame = field(init=False)
 
     def __post_init__(self):
-        self.XTn = normalize(self.XT, norm="l2", axis=1, copy=True)
-        self.PT = self.XTn.T.tocsr()
         self.freq = self.meta["n_playlists"].to_numpy().astype(np.int64)
         self.pop_order = np.lexsort((np.arange(len(self.freq)), -self.freq))
-        self.t_index = dict(
-            zip(self.meta["track_uri"].to_list(), range(self.meta.height))
-        )
         self.search_df = self.meta.sort("n_playlists", descending=True)
 
-    @property
-    def n_tracks(self) -> int:
-        return self.XT.shape[0]
+    @cached_property
+    def t_index(self) -> dict:
+        # built on first use, not at startup
+        return dict(zip(self.meta["track_uri"].to_list(), range(self.meta.height)))
+
+    @cached_property
+    def _names(self) -> list[str]:
+        # same order as search_df; built on first fuzzy search only
+        return self.search_df["name_lc"].to_list()
 
     def find_track(self, text: str, n: int = 10) -> pl.DataFrame:
         needle = text.lower().strip()
-        return (
+        cols = ("track_uri", "track_name", "artist_name", "album_name", "n_playlists")
+
+        hits = (
             self.search_df.filter(pl.col("name_lc").str.contains(needle, literal=True))
-            .select(
-                "track_uri", "track_name", "artist_name", "album_name", "n_playlists"
-            )
+            .select(*cols)
+            .head(n)
+        )
+        if hits.height >= n:
+            return hits
+
+        # typo-tolerant fallback
+        fuzzy = process.extract(
+            needle, self._names, scorer=fuzz.partial_ratio, limit=n, score_cutoff=70
+        )
+        if not fuzzy:
+            return hits
+        fuzzy_df = self.search_df[[idx for _, _, idx in fuzzy]].select(*cols)
+        return (
+            pl.concat([hits, fuzzy_df])
+            .unique(subset="track_uri", maintain_order=True)
             .head(n)
         )
 
@@ -111,13 +184,15 @@ class Recommender:
         )
 
 
-@timer
-@st.cache_resource(show_spinner="Loading recommendation index…")
 def get_recommender() -> Recommender:
-    con = _connection().cursor()
-    XT, meta = load_index()
-    recos = Recommender(XT, meta)
-    return recos
+    t0 = time.perf_counter()
+    XTn, PT, meta = load_index(_connection())
+    t1 = time.perf_counter()
+    rec = Recommender(XTn, PT, meta)
+    print(
+        f"index download+wrap {t1 - t0:.1f}s, Recommender init {time.perf_counter() - t1:.1f}s"
+    )
+    return rec
 
 
 @st.cache_data(max_entries=256, show_spinner=False)
