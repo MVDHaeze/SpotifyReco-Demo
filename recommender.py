@@ -241,7 +241,6 @@ class Recommender:
             scorer=fuzz.partial_ratio,
             limit=n,
             score_cutoff=70,
-            workers=-1,
         )
         if not fuzzy:
             return hits
