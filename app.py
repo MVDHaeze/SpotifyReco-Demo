@@ -36,7 +36,7 @@ if seeds:
     for uri, label in list(seeds.items()):
         st.button(f"✖ {label}", key=f"rm_{uri}", on_click=remove, args=(uri,))
 
-    st.button("🎯 Get recommendations", type="primary", on_click=run)
+    st.button("Get recommendations", type="primary", on_click=run)
 
 run_seeds = st.session_state["run_seeds"]
 if run_seeds is not None and seeds:
