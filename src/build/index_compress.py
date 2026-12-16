@@ -1,17 +1,3 @@
-"""One-off migration: shrink the index stored in MotherDuck.
-
-* xt_indices / xt_indptr are re-stored zstd-compressed as "<name>.zst",
-  chunk by chunk (same chunk numbers as the raw rows, each compressed independently).
-* pt_* are not needed by the app any more (it transposes XTn locally).
-  With --drop-old the old raw xt_* rows and the pt_* rows are deleted.
-
-Usage (Windows PowerShell: $env:MOTHERDUCK_TOKEN="..."):
-    export MOTHERDUCK_TOKEN=...
-    python rebuild_index.py             # step 1: add compressed copies (safe)
-    python rebuild_index.py --drop-old  # step 2: remove superseded rows
-Needs: pip install zstandard duckdb
-"""
-
 import argparse
 import os
 import random
@@ -22,6 +8,7 @@ import duckdb
 import zstandard
 
 from src.constants import *
+from src.build.blob_utils import put_chunk, delete_blob, chunk_numbers, get_chunk
 
 RETRIES = 6
 
@@ -38,18 +25,9 @@ def retry(fn):
             time.sleep(wait)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--level", type=int, default=10, help="zstd level (1-22)")
-    ap.add_argument("--keep-pt", action="store_true", help="also store pt_* compressed")
-    ap.add_argument("--drop-old", action="store_true", help="delete superseded rows")
-    args = ap.parse_args()
-
-    token = os.environ.get("MOTHERDUCK_TOKEN")
-    if not token:
-        sys.exit("Set the MOTHERDUCK_TOKEN environment variable first.")
-
-    con = duckdb.connect(f"md:spotify_demo?motherduck_token={token}")
+def compress_index(con, level: int = 10, keep_pt: bool = False, drop_old: bool = False):
+    """Store the xt_* (and optionally pt_*) blobs zstd-compressed in `con`."""
+    args = argparse.Namespace(level=level, keep_pt=keep_pt, drop_old=drop_old)
 
     cols = [r[0] for r in con.execute(f"DESCRIBE {BLOB_TABLE}").fetchall()]
     print(f"{BLOB_TABLE} columns: {cols}")
@@ -71,30 +49,15 @@ def main():
 
     for name in todo:
         target = name + ZSTD_SUFFIX
-        chunks = [
-            r[0]
-            for r in con.execute(
-                f"SELECT chunk FROM {BLOB_TABLE} WHERE name = ? ORDER BY chunk", [name]
-            ).fetchall()
-        ]
-        retry(lambda: con.execute(f"DELETE FROM {BLOB_TABLE} WHERE name = ?", [target]))
+        chunks = chunk_numbers(con, name)
+        retry(lambda: delete_blob(con, target))
 
         raw_total = packed_total = 0
         for c in chunks:
-            raw = retry(
-                lambda: con.execute(
-                    f"SELECT data FROM {BLOB_TABLE} WHERE name = ? AND chunk = ?",
-                    [name, c],
-                ).fetchone()[0]
-            )
+            raw = retry(lambda: get_chunk(con, name, c))
             packed = cctx.compress(raw)
             assert dctx.decompress(packed) == raw, f"verify failed: {name} chunk {c}"
-            retry(
-                lambda: con.execute(
-                    f"INSERT INTO {BLOB_TABLE} (name, chunk, data) VALUES (?, ?, ?)",
-                    [target, c, packed],
-                )
-            )
+            retry(lambda: put_chunk(con, target, c, packed))
             raw_total += len(raw)
             packed_total += len(packed)
             print(
@@ -117,8 +80,23 @@ def main():
                 if not have:
                     print(f"skip deleting {n}: no compressed copy found")
                     continue
-            retry(lambda: con.execute(f"DELETE FROM {BLOB_TABLE} WHERE name = ?", [n]))
+            retry(lambda: delete_blob(con, n))
             print("deleted:", n)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--level", type=int, default=10, help="zstd level (1-22)")
+    ap.add_argument("--keep-pt", action="store_true", help="also store pt_* compressed")
+    ap.add_argument("--drop-old", action="store_true", help="delete superseded rows")
+    args = ap.parse_args()
+
+    token = os.environ.get("MOTHERDUCK_TOKEN")
+    if not token:
+        sys.exit("Set the MOTHERDUCK_TOKEN environment variable first.")
+
+    con = duckdb.connect(f"md:spotify_demo?motherduck_token={token}")
+    compress_index(con, args.level, args.keep_pt, args.drop_old)
 
 
 if __name__ == "__main__":

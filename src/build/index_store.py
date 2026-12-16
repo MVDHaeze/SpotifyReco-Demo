@@ -3,33 +3,22 @@ import numpy as np
 import polars as pl
 from scipy import sparse
 from src.constants import *
+from src.build.blob_utils import sorted_csr, put_chunk, get_blob_bytes
 
 
-# --------------------------------------------------------------------------- #
-# publish (run offline)
-# --------------------------------------------------------------------------- #
 def _put(con, name: str, arr: np.ndarray) -> None:
     raw = np.ascontiguousarray(arr, dtype=np.int32).tobytes()
     for n, start in enumerate(range(0, len(raw), CHUNK_BYTES)):
-        con.execute(
-            f"INSERT INTO {BLOB_TABLE} VALUES (?, ?, ?)",
-            [name, n, raw[start : start + CHUNK_BYTES]],
-        )
+        put_chunk(con, name, n, raw[start : start + CHUNK_BYTES])
 
 
 def publish_index(con, XT: sparse.csr_matrix, meta: pl.DataFrame, fingerprint: dict):
-    """Write XT (binary track x playlist CSR) and its metadata to `con`.
-
-    Runs in one transaction, so a running app never sees a half-written index.
-    """
-    XT = XT.tocsr()
-    XT.sort_indices()
+    XT = sorted_csr(XT)
     if XT.nnz and not np.all(XT.data == 1):
         raise ValueError("XT must be binary (all stored values == 1)")
     if XT.nnz >= 2**31 - 1:
         raise ValueError("nnz does not fit in int32")
-    PT = XT.T.tocsr()
-    PT.sort_indices()
+    PT = sorted_csr(XT.T)
 
     meta_out = meta.select(
         "track_uri", "track_name", "artist_name", "album_name", "n_playlists"
@@ -79,26 +68,14 @@ def stored_fingerprint(con) -> dict | None:
     return {"min_playlists": int(row[0]), "n_rows": int(row[1])} if row else None
 
 
-# --------------------------------------------------------------------------- #
-# load (used by the app)
-# --------------------------------------------------------------------------- #
 def load_index(con) -> tuple[sparse.csr_matrix, sparse.csr_matrix, pl.DataFrame]:
-    """Return (XTn, PT, meta).
-
-    XTn: L2-normalised track x playlist CSR matrix
-    PT : transpose of XTn as CSR (playlist x track)
-    meta: one row per track, in row order of XTn, with a `name_lc` search column
-    """
     n_t, n_p = con.execute(
         f"SELECT n_tracks, n_playlists FROM {INFO_TABLE} LIMIT 1"
     ).fetchall()[0]
 
     def fetch(name: str) -> np.ndarray:
         cur = con.cursor()  # one cursor per thread
-        rows = cur.execute(
-            f"SELECT data FROM {BLOB_TABLE} WHERE name = ? ORDER BY chunk", [name]
-        ).fetchall()
-        return np.frombuffer(b"".join(r[0] for r in rows), dtype=np.int32)
+        return np.frombuffer(get_blob_bytes(cur, name), dtype=np.int32)
 
     def fetch_meta() -> pl.DataFrame:
         return (

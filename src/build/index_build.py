@@ -7,6 +7,7 @@ from scipy import sparse
 from sklearn.preprocessing import normalize
 from src.constants import MIN_PLAYLISTS_PER_TRACK, TRACKS_TABLE
 from src.build.index_store import load_index, publish_index, stored_fingerprint
+from src.build.blob_utils import sorted_csr
 
 
 def _pl(con, sql: str) -> pl.DataFrame:
@@ -80,11 +81,9 @@ def verify(con, XT: sparse.csr_matrix, meta: pl.DataFrame) -> None:
     XTn, PT, meta2 = load_index(con)
     print(f"Load from target took {time.perf_counter() - t0:.1f}s")
 
-    XT = XT.tocsr()
-    XT.sort_indices()
+    XT = sorted_csr(XT)
     ref = normalize(XT, norm="l2", axis=1, copy=True)
-    ref_t = ref.T.tocsr()
-    ref_t.sort_indices()
+    ref_t = sorted_csr(ref.T)
 
     for name, got, want in (("XTn", XTn, ref), ("PT", PT, ref_t)):
         assert got.shape == want.shape, f"{name}: shape differs"
@@ -93,6 +92,26 @@ def verify(con, XT: sparse.csr_matrix, meta: pl.DataFrame) -> None:
         assert np.allclose(got.data, want.data, atol=1e-6), f"{name}: data differs"
     assert meta2["track_uri"].to_list() == meta["track_uri"].to_list(), "meta order"
     print("Verification OK")
+
+
+def build_and_publish_index(src, tgt, force: bool = False) -> bool:
+    """Build the index from `src` and publish it to `tgt`.
+
+    Returns True if the index was (re)built, False if it was already up to date.
+    """
+    fp = fingerprint(src)
+    if not force and stored_fingerprint(tgt) == fp:
+        print("Index in target is already up to date (use --force to rebuild).")
+        return False
+
+    XT, meta = build_index(src)
+
+    t0 = time.perf_counter()
+    publish_index(tgt, XT, meta, fp)
+    print(f"Published in {time.perf_counter() - t0:.1f}s")
+
+    verify(tgt, XT, meta)
+    return True
 
 
 def main() -> None:
@@ -110,18 +129,7 @@ def main() -> None:
     src = duckdb.connect(args.source, read_only=src_is_local)
     tgt = duckdb.connect(args.target)
 
-    fp = fingerprint(src)
-    if not args.force and stored_fingerprint(tgt) == fp:
-        print("Index in target is already up to date (use --force to rebuild).")
-        return
-
-    XT, meta = build_index(src)
-
-    t0 = time.perf_counter()
-    publish_index(tgt, XT, meta, fp)
-    print(f"Published in {time.perf_counter() - t0:.1f}s")
-
-    verify(tgt, XT, meta)
+    build_and_publish_index(src, tgt, args.force)
 
 
 if __name__ == "__main__":
