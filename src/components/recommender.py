@@ -16,7 +16,7 @@ import streamlit as st
 from rapidfuzz import fuzz, process
 from scipy import sparse
 
-from constants import *
+from src.constants import *
 
 
 @st.cache_resource

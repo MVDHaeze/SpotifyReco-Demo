@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import polars as pl
 from scipy import sparse
-from scripts.constants import *
+from src.constants import *
 
 
 # --------------------------------------------------------------------------- #

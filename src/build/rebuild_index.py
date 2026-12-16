@@ -21,7 +21,7 @@ import time
 import duckdb
 import zstandard
 
-from constants import *
+from src.constants import *
 
 RETRIES = 6
 

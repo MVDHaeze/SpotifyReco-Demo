@@ -50,9 +50,7 @@ chartCategoricalColors = [
   "#1DB954", "#1ED760", "#509BF5", "#AF2896",
   "#F59B23", "#E8115B", "#2D46B9", "#BA5D07",
 ]
-chartSequentialColors = [
-  "#0E3B1E", "#146B30", "#1DB954", "#1ED760", "#6EF0A0",
-]
+
 
 # --- Optional: custom font (Spotify's Circular is proprietary; Figtree is a close match) ---
 # [[theme.fontFaces]]

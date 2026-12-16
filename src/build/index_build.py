@@ -5,8 +5,8 @@ import numpy as np
 import polars as pl
 from scipy import sparse
 from sklearn.preprocessing import normalize
-from scripts.constants import MIN_PLAYLISTS_PER_TRACK, TRACKS_TABLE
-from scripts.index_store import load_index, publish_index, stored_fingerprint
+from src.constants import MIN_PLAYLISTS_PER_TRACK, TRACKS_TABLE
+from src.build.index_store import load_index, publish_index, stored_fingerprint
 
 
 def _pl(con, sql: str) -> pl.DataFrame:

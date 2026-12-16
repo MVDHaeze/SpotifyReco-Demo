@@ -1,7 +1,7 @@
 import streamlit as st
-from constants import DEFAULT_RECS, MAX_RECS, MIN_QUERY_LEN, SEARCH_RESULTS
-from recommender import cached_recs, cached_search, get_recommender
-from spotify_export import (
+from src.constants import DEFAULT_RECS, MAX_RECS, MIN_QUERY_LEN, SEARCH_RESULTS
+from src.components.recommender import cached_recs, cached_search, get_recommender
+from src.components.spotify_export import (
     export_playlist,
     handle_callback,
     is_authorized,
@@ -82,15 +82,14 @@ if run_seeds is not None and seeds:
         top = recs.row(0, named=True)
         st.success(
             f"Top recommendation: **{top['track_name']}** · {top['artist_name']} "
-            f"· {top['album_name']} (score {top['score']:.2f})"
+            f"· {top['album_name']} (score {top['score']:.2f})",
         )
     st.dataframe(recs.head(k).drop("track_uri"), hide_index=True)
 
     # ---- Spotify export (inside the results block: needs recs and k) ----
     st.divider()
-    name = st.text_input("Playlist name", value="My recommendations")
-    uris = recs.head(k)["track_uri"].to_list()
 
+    uris = recs.head(k)["track_uri"].to_list()
     if not is_configured():
         st.info("Spotify export is not configured (missing SPOTIFY_* secrets).")
     elif not is_authorized():
@@ -106,7 +105,9 @@ if run_seeds is not None and seeds:
             type="primary",
         )
         st.caption("Opens Spotify; you come back here with your selection restored.")
+
     elif st.button("Export to Spotify", type="primary", disabled=not uris):
+        name = st.text_input("Playlist name", value="My recommendations")
         with st.spinner("Creating playlist..."):
             try:
                 url = export_playlist(name, uris)
