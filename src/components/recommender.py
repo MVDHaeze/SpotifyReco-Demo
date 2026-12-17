@@ -86,21 +86,6 @@ def _download(con, present: set[str]) -> dict[str, np.ndarray]:
         if need not in wanted:
             raise RuntimeError(f"index blob '{need}' not found in {BLOB_TABLE}")
 
-    def fetch_array(item) -> tuple[str, np.ndarray]:
-        logical, (stored, compressed) = item
-        rows = _retry(
-            lambda: con.cursor()
-            .execute(
-                f"SELECT data FROM {BLOB_TABLE} WHERE name = ? ORDER BY chunk",
-                [stored],
-            )
-            .fetchall()
-        )
-        parts = [_decode(r[0], compressed) for r in rows]
-        return logical, parts[0] if len(parts) == 1 else np.concatenate(parts)
-
-    with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(wanted))) as ex:
-        return dict(ex.map(fetch_array, wanted.items()))
 
 
 def _assemble(arrays: dict[str, np.ndarray], n_t: int, n_p: int):
@@ -346,8 +331,3 @@ def fetch_image(url: str) -> bytes | None:
         return r.content
     except requests.RequestException:
         return None
-
-
-def fetch_images(urls: list[str]) -> list[bytes | None]:
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        return list(ex.map(fetch_image, urls))
