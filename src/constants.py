@@ -22,7 +22,7 @@ PENDING_TTL = 600
 PENDING_MAX = 200
 
 # MOTHERDUCK
-DB_NAME = "pipe_test"
+DB_NAME = "spotify_demo"
 TRACKS_TABLE = "tracks"
 PLAYLIST_TABLE = "playlists"
 BLOB_TABLE = "index_blobs"
