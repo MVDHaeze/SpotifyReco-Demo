@@ -26,9 +26,6 @@ def _connection() -> duckdb.DuckDBPyConnection:
     )
 
 
-# --------------------------------------------------------------------------- #
-# Loading
-# --------------------------------------------------------------------------- #
 def _retry(fn):
     """Retry transient MotherDuck errors (e.g. RESOURCE_EXHAUSTED) with backoff."""
     for i in range(FETCH_RETRIES):
@@ -71,7 +68,7 @@ def _fingerprint(con, n_t: int, n_p: int) -> tuple[str, set[str]]:
 
 def _decode(buf: bytes, compressed: bool) -> np.ndarray:
     if compressed:
-        import zstandard  # only needed for compressed indexes
+        import zstandard
 
         buf = zstandard.ZstdDecompressor().decompress(buf)
     return np.frombuffer(buf, dtype=np.int32)
@@ -79,7 +76,7 @@ def _decode(buf: bytes, compressed: bool) -> np.ndarray:
 
 def _download(con, present: set[str]) -> dict[str, np.ndarray]:
     """One query per array (at most 4 in total), arrays fetched in parallel."""
-    wanted = {}  # logical name -> (stored name, is_compressed)
+    wanted = {}
     for logical in ARRAYS:
         if logical + ZSTD_SUFFIX in present:
             wanted[logical] = (logical + ZSTD_SUFFIX, True)
@@ -119,7 +116,7 @@ def _assemble(arrays: dict[str, np.ndarray], n_t: int, n_p: int):
         PT = sparse.csr_matrix(
             (inv[pt_idx], pt_idx, arrays["pt_indptr"]), shape=(n_p, n_t)
         )
-    else:  # PT is just XTn transposed: no need to store/download it
+    else:
         PT = XTn.T.tocsr()
     return XTn, PT
 
@@ -140,13 +137,13 @@ def _save_cache(path: Path, arrays: dict[str, np.ndarray]) -> None:
         tmp.mkdir(parents=True)
         for n, a in arrays.items():
             np.save(tmp / f"{n}.npy", a)
-        for old in path.parent.glob("idx_*"):  # drop stale versions
+        for old in path.parent.glob("idx_*"):
             if old not in (path, tmp):
                 shutil.rmtree(old, ignore_errors=True)
         shutil.rmtree(path, ignore_errors=True)
         tmp.rename(path)
     except OSError:
-        pass  # cache is best-effort (read-only disk etc.)
+        pass
 
 
 def load_matrices(con, meta: pl.DataFrame):
@@ -182,13 +179,10 @@ def load_matrices(con, meta: pl.DataFrame):
     return XTn, PT, t_index
 
 
-# --------------------------------------------------------------------------- #
-# Recommender
-# --------------------------------------------------------------------------- #
 @dataclass
 class Recommender:
     meta: pl.DataFrame
-    index: Future  # resolves to (XTn, PT, t_index)
+    index: Future
     freq: np.ndarray = field(init=False)
     pop_order: np.ndarray = field(init=False)
     search_df: pl.DataFrame = field(init=False)
@@ -222,7 +216,6 @@ class Recommender:
     def _names(self) -> list[str]:
         return self.search_df["name_lc"].to_list()
 
-    # ---- search (needs only meta, so available right at boot) ------------- #
     def find_track(self, text: str, n: int = 10) -> pl.DataFrame:
         needle = text.lower().strip()
         cols = ("track_uri", "track_name", "artist_name", "album_name", "n_playlists")
@@ -251,7 +244,6 @@ class Recommender:
             .head(n)
         )
 
-    # ---- recommendations (need the sparse index) --------------------------- #
     def seed_indices(self, seed_uris) -> np.ndarray:
         t_index = self.t_index
         return np.array(
@@ -292,7 +284,7 @@ class Recommender:
         order = np.lexsort((positive, -self.freq[positive], -scores[positive]))
         selected = positive[order][:k]
 
-        if selected.size < k:  # pad with globally popular tracks
+        if selected.size < k:
             allowed = scores[self.pop_order] == 0
             selected = np.concatenate(
                 (selected, self.pop_order[allowed][: k - selected.size])
@@ -315,9 +307,6 @@ class Recommender:
         )
 
 
-# --------------------------------------------------------------------------- #
-# Singleton: built ONCE per server process, shared by all reruns/sessions
-# --------------------------------------------------------------------------- #
 _LOADER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="index-loader")
 
 
@@ -325,8 +314,7 @@ _LOADER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="index-loader")
 def get_recommender() -> Recommender:
     t0 = time.perf_counter()
     con = _connection()
-    meta = load_meta(con)  # small -> search is usable immediately
-    # heavy sparse index loads in the background while the UI is already served
+    meta = load_meta(con)
     index = _LOADER.submit(load_matrices, con, meta)
     rec = Recommender(meta, index)
     print(f"boot (meta only) {time.perf_counter() - t0:.1f}s")
@@ -347,7 +335,7 @@ def cached_search(text: str, n: int = 10) -> pl.DataFrame:
 @st.cache_data(max_entries=512, show_spinner=False)
 def cached_recs(seed_uris: tuple) -> pl.DataFrame:
     """Always computes the max list once; callers slice with .head(k)."""
-    return get_recommender().recommend(seed_uris, MAX_RECS)
+    return get_recommender().recommend(seed_uris, MAX_RECS_N)
 
 
 @st.cache_data(ttl=24 * 3600, max_entries=2000, show_spinner=False)

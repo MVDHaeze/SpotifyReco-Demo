@@ -1,40 +1,15 @@
-"""Spotify playlist export for the Streamlit app (redirect-based login, works when deployed).
-
-Secrets (.streamlit/secrets.toml or Streamlit Cloud "Secrets"):
-    SPOTIFY_CLIENT_ID = "..."
-    SPOTIFY_CLIENT_SECRET = "..."
-    SPOTIFY_REDIRECT_URI = "https://<your-app>.streamlit.app/"   # must match the Spotify dashboard exactly
-
-Optional "owner mode" (everybody exports to YOUR account, no login screen):
-    SPOTIFY_REFRESH_TOKEN = "..."
-
-Flow: authorization-code login (link button) -> Spotify redirects back to the app with
-?code=&state= -> handle_callback() exchanges it and restores the user's selection ->
-export_playlist() creates a private playlist via POST /me/playlists and
-POST /playlists/{id}/items (the endpoints that replaced /users/{id}/playlists and /tracks).
-"""
-
 import secrets as pysecrets
 import time
 from urllib.parse import urlencode
-
 import requests
 import streamlit as st
-
-SPOTIFY_AUTH_URL = "https://accounts.spotify.com/authorize"
-SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
-SPOTIFY_API = "https://api.spotify.com/v1"
-SPOTIFY_SCOPES = "playlist-modify-private playlist-modify-public"
-SPOTIFY_BATCH = 100  # max items per "add items" request
-
-_PENDING_TTL = 600  # seconds a login attempt stays valid
-_PENDING_MAX = 200
+from src.constants import *
 
 
 def _secret(key: str) -> str | None:
     try:
         return st.secrets.get(key)
-    except Exception:  # no secrets file
+    except Exception:
         return None
 
 
@@ -74,9 +49,9 @@ def login_url(payload: dict) -> str:
     """URL to send the user to Spotify. `payload` is restored after they come back."""
     pending = _pending()
     now = time.time()
-    for s in [s for s, v in pending.items() if now - v["ts"] > _PENDING_TTL]:
+    for s in [s for s, v in pending.items() if now - v["ts"] > PENDING_TTL]:
         pending.pop(s, None)
-    while len(pending) >= _PENDING_MAX:  # drop oldest
+    while len(pending) >= PENDING_MAX:
         pending.pop(next(iter(pending)), None)
 
     state = pysecrets.token_urlsafe(16)
@@ -108,7 +83,7 @@ def handle_callback() -> None:
     if error:
         st.session_state["spotify_error"] = f"Spotify login cancelled ({error})."
         return
-    if pending is None or time.time() - pending["ts"] > _PENDING_TTL:
+    if pending is None or time.time() - pending["ts"] > PENDING_TTL:
         st.session_state["spotify_error"] = "Spotify login expired, please try again."
         return
     try:
@@ -122,7 +97,6 @@ def handle_callback() -> None:
     except Exception as e:
         st.session_state["spotify_error"] = str(e)
         return
-    # restore what the user had before leaving for Spotify
     for key, value in pending["payload"].items():
         st.session_state[key] = value
 
@@ -155,7 +129,7 @@ def _api(method: str, path: str, token: str, **kw) -> dict:
             timeout=20,
             **kw,
         )
-        if r.status_code == 429 and attempt < 2:  # rate limited
+        if r.status_code == 429 and attempt < 2:
             time.sleep(min(int(r.headers.get("Retry-After", 1)), 10))
             continue
         if not r.ok:

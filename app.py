@@ -1,5 +1,5 @@
 import streamlit as st
-from src.constants import DEFAULT_RECS, MAX_RECS, MIN_QUERY_LEN, SEARCH_RESULTS
+from src.constants import DEFAULT_RECS_N, MAX_RECS_N, MIN_QUERY_LEN, SEARCH_RESULTS_N
 from src.components.recommender import cached_recs, cached_search, get_recommender
 from src.components.spotify_export import (
     export_playlist,
@@ -8,46 +8,26 @@ from src.components.spotify_export import (
     is_configured,
     login_url,
 )
+from src.utils.helpers import toggle, remove, run
 
-handle_callback()  # finishes the Spotify login (and restores the selection) after the redirect
-
-rec = get_recommender()  # cached singleton: meta only at boot, index in background
+handle_callback()
+rec = get_recommender()
 seeds = st.session_state.setdefault("seeds", {})
-st.session_state.setdefault("run_seeds", None)  # seed set used for the last click
+st.session_state.setdefault("run_seeds", None)
 
 if msg := st.session_state.pop("spotify_error", None):
     st.error(msg)
 
-
-def add(uri, label):
-    seeds[uri] = label
-
-
-def remove(uri):
-    seeds.pop(uri, None)
-    st.session_state.added_uris.discard(uri)  # keep the ✅/⬜ toggle in sync
-
-
-def run():
-    st.session_state["run_seeds"] = tuple(sorted(seeds))
-
-
-q = st.text_input("Search and add tracks", help=f"min. {MIN_QUERY_LEN} characters")
+search_query = st.text_input(
+    "Search and add tracks", help=f"min. {MIN_QUERY_LEN} characters"
+)
 
 if "added_uris" not in st.session_state:
     st.session_state.added_uris = set()
 
 
-def toggle(uri, label):
-    if uri in st.session_state.added_uris:
-        remove(uri)
-    else:
-        add(uri, label)
-        st.session_state.added_uris.add(uri)
-
-
-if len(q.strip()) >= MIN_QUERY_LEN:
-    for r in cached_search(q.strip(), SEARCH_RESULTS).to_dicts():
+if len(search_query.strip()) >= MIN_QUERY_LEN:
+    for r in cached_search(search_query.strip(), SEARCH_RESULTS_N).to_dicts():
         uri = r["track_uri"]
         label = f"{r['track_name']} · {r['artist_name']} · {r['album_name']}"
         added = uri in st.session_state.added_uris
@@ -56,27 +36,33 @@ if len(q.strip()) >= MIN_QUERY_LEN:
             f"{'✅' if added else '⬜'} {label}",
             key=f"add_{uri}",
             on_click=toggle,
-            args=(uri, label),
+            args=(seeds, uri, label),
             type="secondary",
         )
 
 if seeds:
     st.subheader("Selected tracks")
     for uri, label in list(seeds.items()):
-        st.button(f"✖ {label}", key=f"rm_{uri}", on_click=remove, args=(uri,))
+        st.button(
+            f"✖ {label}",
+            key=f"rm_{uri}",
+            on_click=remove,
+            args=(
+                seeds,
+                uri,
+            ),
+        )
 
-    st.button("Get recommendations", type="primary", on_click=run)
+    st.button("Get recommendations", type="primary", on_click=run, args=(seeds))
 
 run_seeds = st.session_state["run_seeds"]
 if run_seeds is not None and seeds:
     if run_seeds != tuple(sorted(seeds)):
         st.info("Selection changed — click **Get recommendations** to refresh.")
+    N = st.slider("Recommendations", 10, MAX_RECS_N, DEFAULT_RECS_N)
 
-    k = st.slider("Recommendations", 10, MAX_RECS, DEFAULT_RECS)
-
-    # first click only: waits for the background index load (if still running)
     with st.spinner("Loading index…" if not rec.ready else "Computing…"):
-        recs = cached_recs(run_seeds)  # computed once per seed set
+        recs = cached_recs(run_seeds)
 
     if recs.height:
         top = recs.row(0, named=True)
@@ -84,12 +70,11 @@ if run_seeds is not None and seeds:
             f"Top recommendation: **{top['track_name']}** · {top['artist_name']} "
             f"· {top['album_name']} (score {top['score']:.2f})",
         )
-    st.dataframe(recs.head(k).drop("track_uri"), hide_index=True)
+    st.dataframe(recs.head(N).drop("track_uri"), hide_index=True)
 
-    # ---- Spotify export (inside the results block: needs recs and k) ----
     st.divider()
 
-    uris = recs.head(k)["track_uri"].to_list()
+    uris = recs.head(N)["track_uri"].to_list()
     if not is_configured():
         st.info("Spotify export is not configured (missing SPOTIFY_* secrets).")
     elif not is_authorized():
@@ -104,7 +89,9 @@ if run_seeds is not None and seeds:
             ),
             type="primary",
         )
-        st.caption("Opens Spotify; you come back here with your selection restored.")
+        st.caption(
+            "Opens Spotify to identify yourself, you come back here after it is done"
+        )
 
     elif st.button("Export to Spotify", type="primary", disabled=not uris):
         name = st.text_input("Playlist name", value="My recommendations")
