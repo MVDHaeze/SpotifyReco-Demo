@@ -53,7 +53,7 @@ if seeds:
             ),
         )
 
-    st.button("Get recommendations", type="primary", on_click=run, args=(seeds))
+    st.button("Get recommendations", type="primary", on_click=run, args=(seeds,))
 
 run_seeds = st.session_state["run_seeds"]
 if run_seeds is not None and seeds:

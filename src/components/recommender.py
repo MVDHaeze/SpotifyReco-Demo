@@ -86,6 +86,22 @@ def _download(con, present: set[str]) -> dict[str, np.ndarray]:
         if need not in wanted:
             raise RuntimeError(f"index blob '{need}' not found in {BLOB_TABLE}")
 
+    def fetch_array(item) -> tuple[str, np.ndarray]:
+        logical, (stored, compressed) = item
+        rows = _retry(
+            lambda: con.cursor()
+            .execute(
+                f"SELECT data FROM {BLOB_TABLE} WHERE name = ? ORDER BY chunk",
+                [stored],
+            )
+            .fetchall()
+        )
+        parts = [_decode(r[0], compressed) for r in rows]
+        return logical, parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+    with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(wanted))) as ex:
+        return dict(ex.map(fetch_array, wanted.items()))
+
 
 def _assemble(arrays: dict[str, np.ndarray], n_t: int, n_p: int):
     xt_ptr = arrays["xt_indptr"]
@@ -143,20 +159,20 @@ def load_matrices(con, meta: pl.DataFrame):
     )
     key, present = _fingerprint(con, n_t, n_p)
     path = CACHE_DIR / f"idx_{key}"
-
+    from_cache = True
     arrays = _load_cache(path)
-    if arrays is not None:
-        XTn, PT = _assemble(arrays, n_t, n_p)
-    else:
+    if arrays is None:
+        from_cache = False
         arrays = _download(con, present)
-        XTn, PT = _assemble(arrays, n_t, n_p)
-        to_save = {
-            "xt_indices": XTn.indices,
-            "xt_indptr": XTn.indptr,
-            "pt_indices": PT.indices,
-            "pt_indptr": PT.indptr,
-        }
-        to_save = {k: v.astype(np.int32, copy=False) for k, v in to_save.items()}
+    XTn, PT = _assemble(arrays, n_t, n_p)
+    to_save = {
+        "xt_indices": XTn.indices,
+        "xt_indptr": XTn.indptr,
+        "pt_indices": PT.indices,
+        "pt_indptr": PT.indptr,
+    }
+    to_save = {k: v.astype(np.int32, copy=False) for k, v in to_save.items()}
+    if not from_cache:
         threading.Thread(target=_save_cache, args=(path, to_save), daemon=True).start()
 
     t_index = dict(zip(meta["track_uri"].to_list(), range(meta.height)))
@@ -330,3 +346,8 @@ def fetch_image(url: str) -> bytes | None:
         return r.content
     except requests.RequestException:
         return None
+
+
+def fetch_images(urls: list[str]) -> list[bytes | None]:
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        return list(ex.map(fetch_image, urls))
