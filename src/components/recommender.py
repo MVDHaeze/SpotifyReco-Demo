@@ -87,7 +87,6 @@ def _download(con, present: set[str]) -> dict[str, np.ndarray]:
             raise RuntimeError(f"index blob '{need}' not found in {BLOB_TABLE}")
 
 
-
 def _assemble(arrays: dict[str, np.ndarray], n_t: int, n_p: int):
     xt_ptr = arrays["xt_indptr"]
     nnz = np.diff(xt_ptr)
